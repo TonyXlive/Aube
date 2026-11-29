@@ -122,6 +122,7 @@ main{padding:6px 16px 0;display:flex;flex-direction:column;gap:26px}
 .bm[aria-pressed="true"]{color:var(--accent)}
 .bm[aria-pressed="true"] svg path{fill:currentColor}
 
+.mday{margin-bottom:14px}.mday-h{display:flex;justify-content:space-between;align-items:baseline;margin:4px 2px 8px;font-size:14px}.mday-h b::first-letter{text-transform:uppercase}.mday-h button{text-transform:none;background:none;border:0;cursor:pointer}
 .note{font-size:12.5px;color:var(--ink-2);background:var(--surface-2);border-radius:12px;padding:10px 12px;line-height:1.45}
 .disclaim{font-size:12px;color:var(--important);font-weight:600;margin:-4px 0 8px}
 
@@ -337,7 +338,7 @@ const $=s=>document.querySelector(s);
 const esc=s=>String(s??"").replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
 function ls(k,d){try{const v=JSON.parse(localStorage.getItem(k));return v??d}catch(e){return d}}
 function lsSet(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
-S.saved=ls("aube_saved",{})||{};S.read=ls("aube_read",{})||{};S.hidden=ls("aube_hidden",[])||[];
+S.saved=ls("aube_saved",{})||{};S.read=ls("aube_read",{})||{};S.heard=ls("aube_heard",{})||{};S.mread=ls("aube_mread",{})||{};S.skip=ls("aube_skip",{})||{};S.hidden=ls("aube_hidden",[])||[];
 S.zoom=ls("aube_zoom",1)||1;S.city=ls("aube_city",{name:"Lyon",lat:45.7578,lon:4.832})||{name:"Lyon",lat:45.7578,lon:4.832};
 document.documentElement.style.setProperty("--z",S.zoom);
 function vib(ms){try{navigator.vibrate&&navigator.vibrate(ms||8)}catch(e){}}
@@ -360,14 +361,32 @@ function visibleAlerts(){const e=S.cur;if(!e||!Array.isArray(e.alerts))return[];
 
 function bmIcon(){return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M6 3h12v18l-6-4-6 4z"/></svg>'}
 function card(a,big){const c=CAT[a.cat]||CAT.all;const k=keyOf(a);const sv=!!S.saved[k];
- const rd=!!S.read[k];
+ const rd=!!(S.read[k]||S.mread[k]);
  return `<article><div class="card${big?" big":""}${rd?" read":""}" role="button" tabindex="0" data-open="${esc(k)}">
   <div class="row"><span class="tag" style="--c:${c.c}">${esc(c.label)}</span><span class="pill ${esc(a.importance)}">${esc(IMP[a.importance]||"")}</span></div>
   <h3>${esc(a.title)}</h3><p>${esc(a.summary)}</p>
   <div class="foot"><span class="src">${esc(initials(a.source))}</span><span>${esc(a.source)}</span>${a.reliability?`<span>· ${esc(a.reliability)}</span>`:""}${a.context?`<span>· 💡 contexte</span>`:""}<span class="readmark">✓ Lu</span>
   <button class="bm" data-save="${esc(k)}" aria-pressed="${sv}" aria-label="${sv?"Retirer des favoris":"Ajouter aux favoris"}">${bmIcon()}</button></div>
  </div></article>`}
-function keyOf(a){return (S.cur?S.cur.date:"")+"|"+(a.id||a.title)}
+function keyOf(a){return a._mk||((S.cur?S.cur.date:"")+"|"+(a.id||a.title))}
+// --- Rattrapage personnel : briefs des 7 derniers jours que je n'ai pas ouverts ---
+const MISSED={for:null,days:[],arts:{}};
+function seenDate(d){if(S.heard[d]||S.skip[d])return true;const p=d+"|";return Object.keys(S.read).some(k=>k.startsWith(p))}
+function normT(t){return String(t||"").replace(/^Rattrapage\s*·\s*/i,"").toLowerCase().trim()}
+async function computeMissed(){const e=S.cur;if(!e||e.date!==S.editions[0]){return}const cur=e.date;MISSED.for=cur;
+ const [y,m,d]=cur.split("-").map(Number);const ref=Date.UTC(y,m-1,d);
+ const ds=S.editions.filter(x=>x<cur&&(ref-Date.UTC(...x.split("-").map((n,i)=>i==1?n-1:+n)))/864e5<=7&&!seenDate(x));
+ const have=new Set(allArticles().map(a=>normT(a.title)));const days=[];const arts={};
+ for(const dt of ds){const ed=await loadEdition(dt);if(!ed||!Array.isArray(ed.articles))continue;
+  const pool=ed.articles.filter(a=>!String(a.id||"").startsWith("rattrapage-")&&(a.cat==="une"||!S.hidden.includes(a.cat)));
+  const pick=[...pool.filter(a=>a.cat==="une"),...pool.filter(a=>a.cat!=="une"&&a.importance==="important")];const out=[];
+  for(const a of pick){if(out.length>=4)break;const t=normT(a.title);if(have.has(t))continue;const k=dt+"|"+(a.id||a.title);if(S.mread[k])continue;have.add(t);const b={...a,_mk:k,_date:dt};arts[k]=b;out.push(b)}
+  if(out.length)days.push({date:dt,headline:ed.headline,items:out})}
+ if(MISSED.for!==cur)return;MISSED.days=days;MISSED.arts=arts;if(S.view==="home"&&S.cat==="all"&&!S.q)render()}
+function missedHTML(){if(!S.cur||MISSED.for!==S.cur.date||!MISSED.days.length)return"";const n=MISSED.days.reduce((t,x)=>t+x.items.length,0);
+ return `<section class="missed"><div class="sec-h"><h2>Tu as manqué</h2><span>${MISSED.days.length} brief${MISSED.days.length>1?"s":""} non ouvert${MISSED.days.length>1?"s":""} · ${n} infos</span></div>
+ <div class="note" style="margin-bottom:10px">L'essentiel des derniers briefs que tu n'as pas ouverts. Chaque info lue disparaît d'ici.</div>
+ ${MISSED.days.map(x=>`<div class="mday"><div class="mday-h"><b>${esc(fmtDate(x.date,{weekday:"long",day:"numeric",month:"long"}))}</b><button class="eyebrow" data-mskip="${esc(x.date)}">Déjà vu</button></div><div class="list">${x.items.map(a=>card(a)).join("")}</div></div>`).join("")}</section>`}
 
 function renderChips(){const arts=articles();const counts={};arts.forEach(a=>counts[a.cat]=(counts[a.cat]||0)+1);
  $("#chips").innerHTML=visCats().filter(c=>c.id==="all"||counts[c.id]).map(c=>`<button class="chip" data-cat="${c.id}" aria-pressed="${S.cat===c.id}" style="--c:${c.c}">${c.id!=="all"?'<span class="dot"></span>':""}${esc(c.label)}<span class="n">${c.id==="all"?arts.length:counts[c.id]}</span></button>`).join("")}
@@ -390,6 +409,7 @@ function renderHome(){const e=S.cur;const arts=articles();let h="";
    <div class="meta">Édition générée ${e.generatedAt?esc(new Date(e.generatedAt).toLocaleString("fr-FR",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})):""}</div></section>`;
   const al=visibleAlerts();
   if(al.length)h+=`<section><div class="sec-h"><h2>Compte à rebours</h2><span>${al.length} échéances</span></div><div class="cd">${al.slice(0,12).map(cdCard).join("")}</div></section>`;
+  h+=missedHTML();
   const une=arts.filter(a=>a.cat==="une");
   if(une.length)h+=`<section><div class="sec-h"><h2>À la une</h2><span>${une.length} sujets</span></div><div class="list">${une.map(a=>card(a,true)).join("")}</div></section>`;
   visCats().filter(c=>!["all","une"].includes(c.id)).forEach(c=>{const l=arts.filter(a=>a.cat===c.id);if(!l.length)return;
@@ -423,7 +443,8 @@ function render(){
  if(S.view==="listen")syncPlayer();renderMini();
 }
 
-function openSheet(k){const a=allArticles().find(x=>keyOf(x)===k);if(!a)return;markRead(k);document.querySelectorAll(`[data-open="${CSS.escape(k)}"]`).forEach(n=>n.classList.add("read"));const c=CAT[a.cat]||CAT.all;const sv=!!S.saved[k];
+function findArt(k){return allArticles().find(x=>keyOf(x)===k)||MISSED.arts[k]}
+function openSheet(k){const a=findArt(k);if(!a)return;if(a._mk){if(!S.mread[k]){S.mread[k]=Date.now();const ks=Object.keys(S.mread);if(ks.length>300)ks.sort((x,y)=>S.mread[x]-S.mread[y]).slice(0,100).forEach(x=>delete S.mread[x]);lsSet("aube_mread",S.mread)}}else markRead(k);document.querySelectorAll(`[data-open="${CSS.escape(k)}"]`).forEach(n=>n.classList.add("read"));const c=CAT[a.cat]||CAT.all;const sv=!!S.saved[k];
  $("#sheet").innerHTML=`<div class="grab"></div><button class="sclose" data-close="1" aria-label="Fermer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button><div class="kv"><span class="tag" style="--c:${c.c}">${esc(c.label)}</span><span class="pill ${esc(a.importance)}">${esc(IMP[a.importance]||"")}</span>${a.reliability?`<span class="pill savoir">Fiabilité : ${esc(a.reliability)}</span>`:""}</div>
  <h2 id="sTitle">${esc(a.title)}</h2><p class="body">${esc(a.summary)}</p>${a.context?`<div class="ctx"><b>Pour comprendre</b><p>${esc(a.context)}</p></div>`:""}
  <div class="kv"><span class="src">${esc(initials(a.source))}</span><b style="color:var(--ink)">${esc(a.source)}</b><span>· ${esc(host(a.url))}</span></div>
@@ -436,10 +457,11 @@ function openSheet(k){const a=allArticles().find(x=>keyOf(x)===k);if(!a)return;m
 function selectUrl(){const n=$("#urlTxt");if(!n)return;const r=document.createRange();r.selectNodeContents(n);const s=getSelection();s.removeAllRanges();s.addRange(r)}
 function closeSheet(){$("#scrim").classList.remove("on");$("#sheet").classList.remove("on");if(S.view==="home"&&S.cat==="all"){const p=$(".prog");if(p){const arts=articles();p.querySelector("span").textContent=`${nRead(arts)}/${arts.length} lues · ≈ ${readMins(arts)} min de lecture`;p.querySelector("i").style.width=(arts.length?Math.round(nRead(arts)/arts.length*100):0)+"%"}}}
 let tt;function toast(t){const n=$("#toast");n.textContent=t;n.classList.add("on");clearTimeout(tt);tt=setTimeout(()=>n.classList.remove("on"),1600)}
-function toggleSave(k){if(S.saved[k]){delete S.saved[k];toast("Retiré des favoris")}else{const a=allArticles().find(x=>keyOf(x)===k);if(!a)return;vib(12);S.saved[k]={...a,_date:S.cur.date,_at:Date.now()};toast("Ajouté aux favoris")}persist();
+function toggleSave(k){if(S.saved[k]){delete S.saved[k];toast("Retiré des favoris")}else{const a=findArt(k);if(!a)return;vib(12);S.saved[k]={...a,_date:a._date||S.cur.date,_at:Date.now()};toast("Ajouté aux favoris")}persist();
  document.querySelectorAll(`[data-save="${CSS.escape(k)}"]`).forEach(b=>{const on=!!S.saved[k];b.setAttribute("aria-pressed",on);if(b.classList.contains("ghost"))b.innerHTML=bmIcon()+(on?"Enregistré":"Enregistrer")});if(S.view==="saved")render()}
 
 document.addEventListener("click",ev=>{if(ev.target.closest("#flashBtn")){openFlash();return}
+ const sk=ev.target.closest("[data-mskip]");if(sk){const d=sk.dataset.mskip;S.skip[d]=1;lsSet("aube_skip",S.skip);MISSED.days=MISSED.days.filter(x=>x.date!==d);render();toast("Retiré du rattrapage");return}
  if(ev.target.closest("[data-close]")){closeSheet();return}
  const t=ev.target.closest("[data-save],[data-open],[data-cat],[data-view],[data-ed],[data-alert],[data-ics],[data-tog],[data-zoom]");if(!t)return;
  if(t.dataset.ics){const a=visibleAlerts().find(x=>x.title===t.dataset.ics);if(a)addToCal(a);return}
@@ -449,7 +471,7 @@ document.addEventListener("click",ev=>{if(ev.target.closest("#flashBtn")){openFl
  if(t.dataset.open){openSheet(t.dataset.open);return}
  if(t.dataset.cat){S.cat=t.dataset.cat;S.view="home";render();window.scrollTo({top:0,behavior:"smooth"});const ch=document.querySelector(`.chip[data-cat="${t.dataset.cat}"]`);ch&&ch.scrollIntoView({inline:"center",block:"nearest",behavior:"smooth"});return}
  if(t.dataset.view){S.view=t.dataset.view;render();window.scrollTo({top:0});return}
- if(t.dataset.ed){loadEdition(t.dataset.ed).then(e=>{if(e){S.cur=e;S.view="home";S.cat="all";render();window.scrollTo({top:0})}else toast("Édition indisponible hors connexion")});return}
+ if(t.dataset.ed){loadEdition(t.dataset.ed).then(e=>{if(e){S.cur=e;S.view="home";S.cat="all";render();if(MISSED.for!==e.date)computeMissed();window.scrollTo({top:0})}else toast("Édition indisponible hors connexion")});return}
  if(t.dataset.alert){S.view="alerts";render();window.scrollTo({top:0})}
 });
 document.addEventListener("keydown",e=>{if(e.key==="Escape")closeSheet();if((e.key==="Enter"||e.key===" ")&&e.target.dataset&&e.target.dataset.open){e.preventDefault();openSheet(e.target.dataset.open)}});
@@ -527,7 +549,7 @@ let lastChap=-1,lastSave=0;
 AU.addEventListener("timeupdate",()=>{const t=AU.currentTime;const i=curChap(t);if(i!==lastChap){lastChap=i;setMeta();document.querySelectorAll(".chap").forEach((n,j)=>n.classList.toggle("on",j===i));document.querySelectorAll(".trc").forEach((n,j)=>{n.classList.toggle("on",j===i);if(j===i&&!AU.paused&&P.tab==="tr")n.scrollIntoView({block:"center",behavior:"smooth"})});const nw=$("#pNow");if(nw)nw.textContent=chapters()[i]?chapters()[i].title:""}
  const sc=$("#pScrub");if(sc&&!sc.dragging){sc.max=dur();sc.value=t}const tt=$("#pT");if(tt)tt.textContent=fmtT(t);const tr=$("#pR");if(tr)tr.textContent="-"+fmtT(dur()-t);
  const mb=$("#miniBar");if(mb)mb.style.width=(dur()?t/dur()*100:0)+"%";const mc=$("#miniChap");if(mc&&chapters()[i])mc.textContent=chapters()[i].title;
- if(Date.now()-lastSave>4000){lastSave=Date.now();const pos=ls("aube_pos",{});pos[P.src]=t;const ks=Object.keys(pos);if(ks.length>10)delete pos[ks[0]];lsSet("aube_pos",pos);try{navigator.mediaSession.setPositionState({duration:dur(),position:Math.min(t,dur()),playbackRate:AU.playbackRate})}catch(e){}}});
+ if(t>120&&P.ed&&!S.heard[P.ed.date]){S.heard[P.ed.date]=1;lsSet("aube_heard",S.heard)}if(Date.now()-lastSave>4000){lastSave=Date.now();const pos=ls("aube_pos",{});pos[P.src]=t;const ks=Object.keys(pos);if(ks.length>10)delete pos[ks[0]];lsSet("aube_pos",pos);try{navigator.mediaSession.setPositionState({duration:dur(),position:Math.min(t,dur()),playbackRate:AU.playbackRate})}catch(e){}}});
 ["play","pause"].forEach(ev=>AU.addEventListener(ev,()=>{const on=!AU.paused;document.querySelectorAll("[data-pp]").forEach(b=>b.innerHTML=on?IC.pause:IC.play);const pl=$(".listenwrap");pl&&pl.classList.toggle("paused",!on);try{navigator.mediaSession.playbackState=on?"playing":"paused"}catch(e){}renderMini()}));
 AU.addEventListener("ended",()=>{const pos=ls("aube_pos",{});delete pos[P.src];lsSet("aube_pos",pos);toast("Fin du brief audio · bonne journée ☀️");renderMini()});
 AU.addEventListener("error",()=>{if(AU.src&&!navigator.onLine)toast("Podcast non téléchargé : reconnecte-toi")});
@@ -621,6 +643,7 @@ async function boot(fresh,silent){
   if(fresh&&prevLatest&&prevLatest!==idx.latest)toast("Nouvelle édition chargée");else if(fresh&&!silent)toast("Brief à jour");
  }catch(x){S.dbOk=!!S.cur;$("#offline").hidden=false}
  S.loading=false;rb.classList.remove("spin");render();
+ if(S.cur&&MISSED.for!==S.cur.date)computeMissed();
 }
 $("#refreshBtn").onclick=()=>{boot(true);loadWx()};
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&(!S.cur||S.cur.date===S.editions[0]))boot(true,true)});
