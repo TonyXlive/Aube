@@ -22,3 +22,6 @@ Les 21 derniers fichiers audio sont gardés dans `podcast/` ; au-delà, l’appl
 
 `veille.yml` échoue, et peut donc envoyer un e-mail, si l’édition du jour manque.
 Réglages facultatifs : `GEMINI_VOICE_A` (Léa, défaut Aoede), `GEMINI_VOICE_B` (Hugo, défaut Puck), `GEMINI_TTS_MODELS`.
+
+## Contrôle d'une édition
+`python3 tools/valider.py editions/AAAA-MM-JJ.json` vérifie le format (code 1 : ne pas publier) puis l'équilibre du dialogue entre Léa et Hugo (code 2 : à réécrire).

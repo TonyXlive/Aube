@@ -1,6 +1,7 @@
 name: Vérifier le brief du jour
 
-# Échoue (et GitHub envoie un e-mail, selon les réglages du compte) si l'édition du jour manque.
+# Échoue (et GitHub envoie un e-mail, selon les réglages du compte) si l'édition du jour manque
+# ou si son format est incorrect.
 on:
   schedule:
     - cron: "17 4 * * *"
@@ -24,3 +25,4 @@ jobs:
             exit 1
           fi
           echo "Brief du $JOUR présent."
+          python3 tools/valider.py "editions/$JOUR.json" --format-seul
