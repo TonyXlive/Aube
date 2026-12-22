@@ -102,6 +102,7 @@ def build_chapters(ed):
     return ch
 
 VOIX_KO = set()
+DEBIT_MAX = 235  # mots par minute : une émission normale tourne entre 150 et 190
 VOIX_OK = set()
 MODELE_OK = set()
 
@@ -151,6 +152,18 @@ def synth(text, voice, out, length_scale):
 def wav_dur(p):
     with wave.open(p) as w:
         return w.getnframes() / w.getframerate()
+
+def niveler(src, dst, cible=-16.0):
+    """Met un morceau au volume voulu avec un gain FIXE (mesuré sur tout le morceau), puis arrête
+    seulement les crêtes. Contrairement à un réglage « dynamique », la voix ne pompe pas, et
+    les morceaux enregistrés séparément ont tous le même volume."""
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-i", src, "-af", "loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"],
+                       capture_output=True, text=True)
+    m = re.search(r'"input_i"\s*:\s*"(-?[\d.]+)"', r.stderr)
+    gain = max(-12.0, min(12.0, cible - float(m.group(1)))) if m else 0.0
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-af",
+                    f"highpass=f=55,volume={gain:.2f}dB,aresample=96000,alimiter=limit=0.80:attack=4:release=60:level=false,aresample=24000",
+                    "-ac", "1", "-ar", "24000", "-sample_fmt", "s16", dst], check=True)
 
 def _silences(path):
     """Milieux des silences (> 0,25 s) d'un fichier audio, en secondes."""
@@ -205,13 +218,15 @@ def _gemini_episode(scripted, ed, tmp, max_mots, modeles):
         MODELE_OK.add(gemini_tts.dialogue(turns, brut, modeles))
         total = wav_dur(brut)
         nb = sum(len(t.split()) for _, t, _ in turns)
-        if nb / max(total, 1) * 60 > 290:  # débit impossible : l'audio a été tronqué
+        if nb / max(total, 1) * 60 > DEBIT_MAX:  # débit impossible : l'audio a été tronqué
             print(f"  gemini : audio tronqué ({total:.0f} s pour {nb} mots), nouvel essai en deux moitiés", file=sys.stderr)
             moitie = len(turns) // 2
             g1, g2 = brut[:-4] + "a.wav", brut[:-4] + "b.wav"
             gemini_tts.dialogue(turns[:moitie], g1, modeles); gemini_tts.dialogue(turns[moitie:], g2, modeles)
             subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", g1, "-i", g2, "-filter_complex",
                             "[0:a][1:a]concat=n=2:v=0:a=1", "-ac", "1", "-ar", "24000", brut], check=True)
+            if nb / max(wav_dur(brut), 1) * 60 > DEBIT_MAX:
+                raise RuntimeError("audio encore tronqué après découpage")
         gw = os.path.join(tmp, f"g{g}.wav")
         # on ne retire que le silence en tout début et toute fin de morceau
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", brut, "-af",
@@ -245,7 +260,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("edition"); ap.add_argument("--voice", default="")
     ap.add_argument("--out-dir", default="podcast"); ap.add_argument("--length-scale", type=float, default=0.95)
-    ap.add_argument("--bitrate", default="28k")
+    ap.add_argument("--bitrate", default="")  # par défaut : 40k pour Gemini, 20k pour la voix de secours
     ap.add_argument("--engine", choices=["piper", "gemini"], default="piper")
     ap.add_argument("--rate", default="+4%")
     a = ap.parse_args()
@@ -296,9 +311,13 @@ def main():
         parts += [p, sil]
         t += wav_dur(p) + 0.9
     norm_parts = []
+    carillons = {jg, st, sil}
     for k, p in enumerate(parts):
         q = os.path.join(tmp, f"n{k:03d}.wav")
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", p, "-ac", "1", "-ar", "24000", "-sample_fmt", "s16", q], check=True)
+        if p in carillons:
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", p, "-ac", "1", "-ar", "24000", "-sample_fmt", "s16", q], check=True)
+        else:
+            niveler(p, q)
         norm_parts.append(q)
     lst = os.path.join(tmp, "list.txt")
     with open(lst, "w") as f:
@@ -308,8 +327,9 @@ def main():
     stamp = format(int(time.time()) % 1679616, "x")
     out = os.path.join(a.out_dir, ed["date"] + {"gemini": "-g"}.get(a.engine, "") + "-" + stamp + ".ogg")
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", lst,
-                    "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ac", "1", "-ar", "24000",
-                    "-c:a", "libopus", "-b:a", a.bitrate, "-application", "voip", out], check=True)
+                    "-ac", "1", "-ar", "24000",
+                    "-c:a", "libopus", "-b:a", a.bitrate or ("40k" if a.engine == "gemini" else "20k"),
+                    "-application", "audio" if a.engine == "gemini" else "voip", "-frame_duration", "40", out], check=True)
     old = (ed.get("podcast") or {}).get("src")
     ed["podcast"] = {"src": out.replace(os.sep, "/"), "duration": round(t, 1), "chapters": meta,
                      "voice": "gemini" if a.engine == "gemini" else "piper",

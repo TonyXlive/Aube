@@ -1,0 +1,26 @@
+name: Vérifier le brief du jour
+
+# Échoue (et GitHub envoie un e-mail, selon les réglages du compte) si l'édition du jour manque.
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  veille:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - name: L'édition du jour est-elle là ?
+        run: |
+          JOUR=$(TZ=Europe/Paris date +%F)
+          DERNIERE=$(python3 -c "import json;print(json.load(open('editions/index.json'))['latest'])")
+          if [ "$DERNIERE" != "$JOUR" ]; then
+            echo "::error::Pas de brief Aube pour le $JOUR. Dernière édition : $DERNIERE."
+            exit 1
+          fi
+          echo "Brief du $JOUR présent."

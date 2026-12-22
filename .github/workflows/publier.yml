@@ -1,13 +1,15 @@
 name: Publier Aube
 
-# À chaque nouvelle édition : enregistre l'émission avec Gemini TTS (Robin + un chroniqueur par morceau,
-# offre gratuite : 10 requêtes/jour/modèle, un épisode en consomme environ 8).
-# Si Gemini échoue, la version de secours open source (Piper) générée la nuit reste en place,
-# et de nouvelles tentatives sont faites à 6h30 et vers 9h30 (heure de Paris), après la remise à zéro du quota.
-# GitHub Pages republie ensuite le site tout seul.
+# À chaque nouvelle édition : enregistre l'émission avec Gemini TTS (offre gratuite : 10 requêtes
+# par jour et par modèle, un épisode en consomme 6 à 8).
+# Si Gemini échoue, la voix de secours (Piper) générée la nuit reste en place, et d'autres essais
+# sont faits plus tard (GitHub lance souvent ces horaires avec plusieurs heures de retard).
+# Une édition corrigée dans la journée (podcast.voice = "a-refaire") est réenregistrée avec le modèle
+# « lite », pour garder le quota du meilleur modèle à l'édition de la nuit suivante.
 on:
   push:
     branches: [main]
+    paths: ["editions/**"]
   schedule:
     - cron: "30 4 * * *"
     - cron: "30 8 * * *"  # après la remise à zéro du quota gratuit Gemini (9h30 à Paris en hiver)
@@ -29,9 +31,19 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - name: Y a-t-il une émission à enregistrer ?
+        id: etat
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          d = json.load(open("editions/index.json"))["latest"]
+          print("voix=" + str((json.load(open(f"editions/{d}.json")).get("podcast") or {}).get("voice", "")))
+          PY
       - name: Outils audio
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+        if: steps.etat.outputs.voix != 'gemini'
+        run: command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null)
       - name: Enregistrer l'émission avec Gemini
+        if: steps.etat.outputs.voix != 'gemini'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
@@ -43,6 +55,7 @@ jobs:
           F="editions/$LATEST.json"
           V=$(python3 -c "import json;print((json.load(open('$F')).get('podcast') or {}).get('voice',''))")
           if [ "$V" = "gemini" ]; then echo "Émission déjà enregistrée avec Gemini."; exit 0; fi
+          if [ "$V" = "a-refaire" ]; then export GEMINI_TTS_MODELS="gemini-3.8-flash-lite-tts,gemini-3.1-flash-tts-preview"; fi
           if python3 tools/podcast.py "$F" --engine gemini; then
             ls -1 podcast/*.ogg 2>/dev/null | sort -r | tail -n +22 | xargs -r git rm -q
             MSG="Podcast (gemini) du $LATEST"
@@ -51,9 +64,27 @@ jobs:
             MSG="État podcast du $LATEST"
           fi
           git add -A
-          if git commit -q -m "$MSG"; then
-            for essai in 1 2 3; do
-              git pull -q --rebase origin main && git push -q origin HEAD:main && break
-              sleep 10
-            done
-          fi
+          git commit -q -m "$MSG" || exit 0
+          cp "$F" "$RUNNER_TEMP/edition.json"
+          FAIT=$(git rev-parse HEAD)
+          for essai in 1 2 3; do
+            if git pull -q --rebase origin main && git push -q origin HEAD:main; then exit 0; fi
+            git rebase --abort 2>/dev/null || true
+            sleep 10
+            # l'édition a changé pendant l'enregistrement : on repart de la version en ligne et on y remet
+            # l'audio, seulement si le texte de l'émission est resté le même
+            git fetch -q origin main && git reset -q --hard origin/main
+            if ! python3 - "$F" "$RUNNER_TEMP/edition.json" <<'PY'
+          import json, sys
+          a, b = (json.load(open(p, encoding="utf-8")) for p in sys.argv[1:])
+          if a.get("script") != b.get("script") or (b.get("podcast") or {}).get("voice") != "gemini":
+              sys.exit(1)
+          a["podcast"] = b["podcast"]
+          json.dump(a, open(sys.argv[1], "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
+          PY
+            then echo "::error::Le texte de l'émission a changé pendant l'enregistrement."; exit 1; fi
+            git checkout -q "$FAIT" -- podcast
+            git add -A && git commit -q -m "$MSG"
+          done
+          echo "::error::L'enregistrement n'a pas pu être publié."
+          exit 1
